@@ -1,0 +1,909 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Shrink Stroll - Free HTML5 Game</title>
+<meta name="description" content="Play Shrink Stroll - Tap to balance shrinking objects on a desert beam before they fall off.">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Shrink Stroll - Free HTML5 Game">
+<meta property="og:description" content="Play Shrink Stroll: Dune Shifter! Tap to balance desert objects on a beam as wind gusts push them off!">
+<meta property="og:url" content="https://balinti.github.io/shrink-stroll/">
+<meta property="og:image" content="https://balinti.github.io/shrink-stroll/preview.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Shrink Stroll - Free HTML5 Game">
+<meta name="twitter:description" content="Tap to balance desert objects on a beam. Wind, dryness, and chaos await!">
+<meta name="twitter:image" content="https://balinti.github.io/shrink-stroll/preview.png">
+<meta name="theme-color" content="#1a0800">
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-4099346100621490" crossorigin="anonymous"></script>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{
+  background:#0a0400;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  min-height:100vh;
+  font-family:'Segoe UI',Arial,sans-serif;
+  overflow:hidden;
+  user-select:none;
+}
+#gc{
+  position:relative;
+  width:min(420px,100vw);
+  height:min(750px,100vh);
+  aspect-ratio:420/750;
+  flex-shrink:0;
+}
+canvas{width:100%;height:100%;display:block;touch-action:none}
+#sb{
+  position:absolute;bottom:6px;right:6px;
+  background:rgba(255,200,70,0.12);
+  border:1px solid rgba(255,200,70,0.35);
+  color:#ffc846;padding:4px 12px;border-radius:20px;
+  font-size:11px;cursor:pointer;display:none;
+  font-family:inherit;
+}
+#sb.v{display:block}
+details{
+  max-width:420px;margin:10px auto 0;
+  color:#665533;font-size:11px;padding:0 8px;
+}
+summary{cursor:pointer;color:#887744}
+details p{margin-top:6px;line-height:1.5}
+</style>
+</head>
+<body>
+<div id="gc">
+  <canvas id="c"></canvas>
+  <button id="sb">Share</button>
+</div>
+<details>
+  <summary>About Shrink Stroll: Dune Shifter</summary>
+  <p>Shrink Stroll: Dune Shifter is a hyper-casual balance game set in a scorching desert. A beam carrying objects auto-scrolls across sandy dunes. Objects dry out and become lighter, making them more susceptible to wind gusts that push them toward the edges.</p>
+  <p><strong>Controls:</strong> Tap or click anywhere (or press Space/Enter) to snap the beam support point, alternating left and right. Keep all objects from falling off either end!</p>
+  <p><strong>Scoring:</strong> Score grows with distance. Stay centered to build a Balance Streak multiplier. Perform Perfect Saves for bonus multiplier. Collect falling water drops by keeping your pile centered.</p>
+</details>
+<script>
+// ================================================================
+// SHRINK STROLL: DUNE SHIFTER — Single-file HTML5 Canvas Game
+// ================================================================
+'use strict';
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const container = document.getElementById('gc');
+const shareBtn = document.getElementById('sb');
+
+// ---- Hi-DPI Setup ----
+const HS_KEY = 'duneShifterHighScore_v1';
+let W, H, DPR;
+function resize() {
+  const r = container.getBoundingClientRect();
+  W = r.width; H = r.height;
+  DPR = Math.min(window.devicePixelRatio || 1, 3);
+  canvas.width = Math.round(W * DPR);
+  canvas.height = Math.round(H * DPR);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  beamCX = W * 0.5;
+  beamHalf = W * BEAM_LEN_FRAC * 0.5;
+  supportXpx = SUPPORT_OFFSETS[supportLane];
+}
+window.addEventListener('resize', resize);
+
+// ---- Constants ----
+const BEAM_Y_FRAC   = 0.72;
+const BEAM_LEN_FRAC = 0.78;
+const SUPPORT_OFFSETS = [-0.35, 0, 0.35]; // fraction of beamHalf, index 0/1/2
+const TILT_FACTOR   = 0.50;  // physics accel per radian of beam tilt
+const MAX_BEAM_ANGLE = 0.20; // radians
+const DAMPING_RATE  = 5.5;   // per second
+const WIND_OSC_AMP  = 0.08;
+const GUST_STRENGTH = 0.28;
+const FALL_NORM     = 1.02;
+const WARN_NORM     = 0.72;
+const DANGER_NORM   = 0.87;
+const SWEET_ZONE    = 0.30;
+const MAX_OBJ       = 5;
+const PERF_WINDOW   = 900;   // ms to tap after obj enters warning
+const PERF_RETURN   = 1200;  // ms for obj to return after tap
+
+// ---- Object Type Definitions ----
+const OBJ_TYPES = [
+  {name:'crate',   w:36,h:36,mass:2.0,drynessRate:0.038,col:'#c8903a',col2:'#8b6020'},
+  {name:'barrel',  w:28,h:40,mass:3.0,drynessRate:0.022,col:'#7b4c2a',col2:'#4a2010'},
+  {name:'cactus',  w:22,h:44,mass:1.0,drynessRate:0.065,col:'#4a8a3a',col2:'#2a5a1a'},
+  {name:'rock',    w:34,h:26,mass:3.5,drynessRate:0.016,col:'#7a7a7a',col2:'#505050'},
+  {name:'plank',   w:58,h:18,mass:1.8,drynessRate:0.048,col:'#b08040',col2:'#6a4010'},
+  {name:'canteen', w:20,h:30,mass:1.5,drynessRate:0.010,col:'#3a6a9b',col2:'#1a3a5a'},
+];
+
+// ---- State Variables ----
+let gameState = 'start'; // start / playing / gameover
+let score = 0;
+let highScore = parseInt(localStorage.getItem(HS_KEY) || '0');
+let distance = 0;
+let scrollSpeed = 65;
+let streak = 0;
+let mult = 1;
+let perfectCount = 0;
+
+let lastTime = 0;
+let gameoverTimer = 0;
+const GAMEOVER_FREEZE = 750;
+
+// Beam
+let beamCX = 210, beamHalf = 163;
+let beamAngle = 0, beamAngleTarget = 0;
+
+// Support
+let supportLane = 1;  // 0=left 1=center 2=right
+let tapDir = 1;       // alternates each tap
+let supportXpx = 0;   // pixel offset from beamCX (springing toward target)
+let supportVel = 0;
+let tapCooldown = 0;
+
+// Objects array
+let objects = [];
+let oid = 0;
+let spawnTimer = 0;
+
+// Wind
+let windPhase = 0;
+let windOsc = 0;
+let gustForce = 0;
+let gustTimer = 0;
+let gustDir = 1;
+let gustTelegraphAge = -1;
+let gustTelegraphDir = 1;
+
+// Water drop
+let drop = null;
+let dropTimer = 3000;
+
+// Particles
+let particles = [];
+const PART_MAX = 200;
+
+// Floating texts
+let floatTexts = [];
+
+// Terrain
+let terrainOff = 0;
+let hue = 28;
+
+// Screen shake
+let shakeAmt = 0, shakeX = 0, shakeY = 0;
+
+// Audio
+let audioCtx = null;
+function getAC() {
+  if (!audioCtx) try { audioCtx = new (window.AudioContext||window.webkitAudioContext)(); } catch(e){}
+  return audioCtx;
+}
+function beep(freq, dur, vol, type) {
+  const ac = getAC(); if (!ac) return;
+  try {
+    const o = ac.createOscillator(), g = ac.createGain();
+    o.type = type||'square';
+    o.frequency.value = freq;
+    g.gain.setValueAtTime(vol||0.08, ac.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, ac.currentTime+dur);
+    o.connect(g); g.connect(ac.destination);
+    o.start(); o.stop(ac.currentTime+dur);
+  } catch(e){}
+}
+
+// ---- Input ----
+function onTap() {
+  if (tapCooldown > 0) return;
+  tapCooldown = 90;
+  if (gameState === 'start') { startGame(); return; }
+  if (gameState === 'gameover') {
+    if (gameoverTimer > GAMEOVER_FREEZE) startGame();
+    return;
+  }
+  if (gameState !== 'playing') return;
+
+  // Snap support lane
+  supportLane = Math.max(0, Math.min(2, supportLane + tapDir));
+  tapDir *= -1;
+
+  // Check perfect save window: objects in warning zone get flagged
+  for (const o of objects) {
+    if (Math.abs(o.pos) > WARN_NORM && !o.perfPending && !o.perfDone) {
+      o.perfPending = true;
+      o.perfTapTime = PERF_WINDOW; // countdown remaining
+      o.perfReturnTime = PERF_RETURN;
+    }
+  }
+
+  shakeAmt = Math.max(shakeAmt, 1.8);
+  beep(200 + supportLane * 90, 0.07, 0.07);
+}
+
+canvas.addEventListener('pointerdown', e => { e.preventDefault(); onTap(); }, {passive:false});
+window.addEventListener('keydown', e => {
+  if (e.code==='Space'||e.code==='Enter') { e.preventDefault(); onTap(); }
+});
+
+shareBtn.addEventListener('click', () => {
+  const url = 'https://balinti.github.io/shrink-stroll/';
+  const txt = `I scored ${score.toLocaleString()} in Shrink Stroll! Can you beat it?`;
+  if (navigator.share) { navigator.share({title:'Shrink Stroll',text:txt,url}).catch(()=>{}); }
+  else {
+    navigator.clipboard.writeText(url).then(()=>{
+      shareBtn.textContent='Copied!';setTimeout(()=>shareBtn.textContent='Share',1600);
+    }).catch(()=>{ shareBtn.textContent='shrink-stroll'; });
+  }
+});
+
+// ---- Object Spawner ----
+function makeObj(pos) {
+  const t = OBJ_TYPES[Math.floor(Math.random()*OBJ_TYPES.length)];
+  return {
+    id: oid++, type: t, pos: pos||0, vel: 0,
+    dryness: Math.random() * 0.25,
+    perfPending: false, perfDone: false,
+    perfTapTime: 0, perfReturnTime: 0,
+  };
+}
+
+// ---- Game Start ----
+function startGame() {
+  gameState = 'playing';
+  score = 0; distance = 0; scrollSpeed = 65;
+  streak = 0; mult = 1; perfectCount = 0;
+  beamAngle = 0; beamAngleTarget = 0;
+  supportLane = 1; tapDir = 1;
+  supportXpx = 0; supportVel = 0;
+  windPhase = 0; windOsc = 0;
+  gustForce = 0; gustTimer = 2000; gustDir = 1;
+  gustTelegraphAge = -1;
+  drop = null; dropTimer = 3500;
+  particles = []; floatTexts = [];
+  shakeAmt = 0; shakeX = 0; shakeY = 0;
+  terrainOff = 0; hue = 28;
+  spawnTimer = 0; tapCooldown = 0;
+  gameoverTimer = 0;
+  objects = [];
+  for (let i = 0; i < 3; i++) {
+    objects.push(makeObj(-0.35 + i*0.35));
+  }
+  shareBtn.classList.remove('v');
+}
+
+// ---- Particle Emitters ----
+function emit(type, x, y, n) {
+  for (let i = 0; i < n && particles.length < PART_MAX; i++) {
+    const a = Math.random()*Math.PI*2;
+    let spd, col, sz, lt;
+    if (type==='perfect') {
+      spd=55+Math.random()*90; sz=2+Math.random()*3; lt=0.55+Math.random()*0.4;
+      col=`hsl(${45+Math.random()*25},100%,${55+Math.random()*20}%)`;
+    } else if (type==='water') {
+      spd=40+Math.random()*55; sz=2+Math.random()*2.5; lt=0.45+Math.random()*0.3;
+      col=`hsl(${195+Math.random()*30},80%,${55+Math.random()*20}%)`;
+    } else {
+      spd=25+Math.random()*45; sz=1.5+Math.random()*3.5; lt=0.4+Math.random()*0.35;
+      col=`hsl(${25+Math.random()*20},55%,${38+Math.random()*28}%)`;
+    }
+    particles.push({x,y,vx:Math.cos(a)*spd,vy:Math.sin(a)*spd-(type==='perfect'?30:15),
+      col,sz,lt,ml:lt});
+  }
+}
+
+function floatText(txt, x, y, col) {
+  floatTexts.push({txt, x, y, col, lt:1.0});
+}
+
+// ---- Game Over ----
+function triggerGameOver() {
+  if (gameState!=='playing') return;
+  gameState = 'gameover';
+  gameoverTimer = 0;
+  if (score > highScore) { highScore=score; localStorage.setItem(HS_KEY, highScore); }
+  shakeAmt = 14;
+  for (const o of objects) emit('dust', beamCX+o.pos*beamHalf, getBeamY(o.pos), 14);
+  beep(100, 0.55, 0.14, 'sawtooth');
+  shareBtn.classList.add('v');
+}
+
+// ---- Helpers ----
+function getBeamY(posNorm) {
+  return H*BEAM_Y_FRAC - Math.sin(beamAngle)*posNorm*beamHalf;
+}
+
+function lerpCol(t) { // 0=blue(wet) 1=orange(dry)
+  const h2 = 205 - t*165; // 205→40
+  const s = 75; const l = 55+t*10;
+  return `hsl(${h2},${s}%,${l}%)`;
+}
+
+function clamp(v,mn,mx){return Math.max(mn,Math.min(mx,v));}
+
+// ---- Physics Update ----
+function updatePhysics(dt) {
+  // Terrain scrolls
+  terrainOff += scrollSpeed * dt;
+
+  // Support spring: lerp toward target
+  const tgtXpx = SUPPORT_OFFSETS[supportLane] * beamHalf;
+  const springK = 22;
+  supportVel += (tgtXpx - supportXpx)*springK*dt;
+  supportVel *= Math.exp(-8*dt);
+  supportXpx += supportVel*dt;
+
+  // Beam angle target: based on support offset + terrain
+  const suppNorm = supportXpx / beamHalf; // -0.35..0.35 normalized
+  const terrainTilt = 0.10 * Math.sin(terrainOff*0.0028) * Math.cos(terrainOff*0.0015);
+  beamAngleTarget = clamp(suppNorm*0.24 + terrainTilt, -MAX_BEAM_ANGLE, MAX_BEAM_ANGLE);
+  beamAngle += (beamAngleTarget - beamAngle) * (1 - Math.exp(-12*dt));
+
+  // Wind oscillation
+  windPhase += dt*(0.9 + scrollSpeed*0.006);
+  windOsc = WIND_OSC_AMP*(1+scrollSpeed/180)*Math.sin(windPhase)*0.6;
+
+  // Gust system
+  gustTimer -= dt*1000;
+  if (gustTimer <= 0) {
+    gustDir *= -1;
+    gustTimer = 1600 + Math.random()*1200;
+    gustForce = gustDir * GUST_STRENGTH * (0.7+scrollSpeed/220);
+    // Telegraph: show arrows 400ms before gust
+    gustTelegraphAge = 0;
+    gustTelegraphDir = gustDir;
+    setTimeout(()=>{ gustForce=0; }, 700);
+  }
+  if (gustTelegraphAge >= 0) { gustTelegraphAge += dt*1000; if (gustTelegraphAge>1200) gustTelegraphAge=-1; }
+
+  // Tap cooldown
+  tapCooldown = Math.max(0, tapCooldown - dt*1000);
+
+  // Update objects
+  for (const o of objects) {
+    o.dryness = Math.min(1, o.dryness + o.type.drynessRate*dt*0.55);
+    const windSens = 0.45 + o.dryness*1.25;
+    // tiltAccel: negative beam angle means left end lower → objects slide left
+    const tiltAcc = -beamAngle * TILT_FACTOR * (2.5/o.type.mass);
+    const windAcc = (windOsc + gustForce)*windSens;
+    o.vel += (tiltAcc + windAcc)*dt;
+    o.vel *= Math.exp(-DAMPING_RATE*dt);
+    o.pos += o.vel*dt;
+
+    // Perfect save tracking (after tap set perfPending)
+    if (o.perfPending) {
+      o.perfReturnTime -= dt*1000;
+      if (Math.abs(o.pos) < WARN_NORM*0.88) {
+        // Returned to safe zone — perfect!
+        o.perfPending = false; o.perfDone = true;
+        perfectCount++;
+        mult = Math.min(8, mult+0.6);
+        emit('perfect', beamCX+o.pos*beamHalf, getBeamY(o.pos)-20, 22);
+        floatText('PERFECT!', beamCX+o.pos*beamHalf, getBeamY(o.pos)-55, '#ffd700');
+        shakeAmt = Math.max(shakeAmt, 3);
+        beep(660, 0.14, 0.12, 'triangle');
+      } else if (o.perfReturnTime <= 0) {
+        o.perfPending = false; // window expired
+      }
+    }
+    // Reset perfect state when obj well away from edge
+    if (o.perfDone && Math.abs(o.pos) < WARN_NORM*0.65) {
+      o.perfDone = false;
+    }
+  }
+
+  // 1D collision resolution
+  objects.sort((a,b)=>a.pos-b.pos);
+  for (let i = 0; i < objects.length-1; i++) {
+    const a = objects[i], b = objects[i+1];
+    const minSep = (a.type.w + b.type.w) / (2*beamHalf*2);
+    const gap = b.pos - a.pos;
+    if (gap < minSep) {
+      const push = (minSep-gap)*0.5;
+      const tm = a.type.mass+b.type.mass;
+      a.pos -= push*(b.type.mass/tm);
+      b.pos += push*(a.type.mass/tm);
+      // Elastic-ish velocity exchange
+      const va=a.vel, vb=b.vel, ma=a.type.mass, mb=b.type.mass;
+      a.vel = ((ma-mb)*va+2*mb*vb)/tm*0.65;
+      b.vel = ((mb-ma)*vb+2*ma*va)/tm*0.65;
+    }
+  }
+
+  // Check fall-off
+  for (const o of objects) {
+    if (Math.abs(o.pos) >= FALL_NORM) { triggerGameOver(); return; }
+  }
+
+  // Water drop
+  dropTimer -= dt*1000;
+  if (dropTimer <= 0 && !drop) {
+    dropTimer = Math.max(2200, 5500-scrollSpeed*12) + Math.random()*1200;
+    drop = { x:beamCX+(Math.random()-0.5)*W*0.25, y:H*0.12, vy:70+Math.random()*40, age:0 };
+  }
+  if (drop) {
+    drop.vy += 160*dt;
+    drop.y += drop.vy*dt;
+    drop.age += dt*1000;
+    const pc = objects.reduce((s,o)=>s+o.pos,0)/Math.max(1,objects.length);
+    const beamTopY = getBeamY(0);
+    if (Math.abs(pc)<SWEET_ZONE && Math.abs(drop.x-beamCX)<beamHalf*0.45 &&
+        drop.y>=beamTopY-50 && drop.y<=beamTopY+15) {
+      let di=0;
+      for (let i=1;i<objects.length;i++) if(objects[i].dryness>objects[di].dryness) di=i;
+      objects[di].dryness = Math.max(0, objects[di].dryness-0.48);
+      emit('water', drop.x, drop.y, 18);
+      floatText('+50', drop.x, drop.y-22, '#60c8ff');
+      score += 50; drop=null;
+      beep(880, 0.1, 0.1, 'sine');
+    } else if (drop.y>H+60 || drop.age>6000) { drop=null; }
+  }
+
+  // Streak / multiplier
+  const pileC = objects.reduce((s,o)=>s+o.pos,0)/Math.max(1,objects.length);
+  if (Math.abs(pileC)<SWEET_ZONE) {
+    streak += dt*2.2;
+    mult = Math.min(5, 1+streak*0.12);
+  } else {
+    streak = Math.max(0, streak-dt*1.8);
+    mult = Math.max(1, mult-dt*0.6);
+  }
+
+  // Score & speed
+  distance += scrollSpeed*dt;
+  score = Math.floor(distance*0.08*mult) + perfectCount*160;
+  scrollSpeed = Math.min(260, 65 + distance*0.012);
+  hue = (hue+dt*9)%360;
+
+  // Spawn objects
+  spawnTimer -= dt*1000;
+  if (spawnTimer<=0 && objects.length<MAX_OBJ) {
+    spawnTimer = Math.max(1400, 3800-scrollSpeed*9);
+    objects.push(makeObj((Math.random()-0.5)*0.5));
+  }
+
+  // Screen shake
+  shakeAmt *= Math.exp(-6*dt);
+  if (shakeAmt>0.12) {
+    const sa=Math.random()*Math.PI*2;
+    shakeX=Math.cos(sa)*shakeAmt; shakeY=Math.sin(sa)*shakeAmt;
+  } else { shakeX=shakeY=0; shakeAmt=0; }
+
+  // Particles
+  for (let i=particles.length-1;i>=0;i--) {
+    const p=particles[i];
+    p.x+=p.vx*dt; p.y+=p.vy*dt;
+    p.vy+=95*dt; // gravity
+    p.lt-=dt;
+    if(p.lt<=0) particles.splice(i,1);
+  }
+
+  // Float texts
+  floatTexts=floatTexts.filter(t=>{ t.y-=38*dt; t.lt-=dt; return t.lt>0; });
+}
+
+// ---- Draw Helpers ----
+function roundRect(x,y,w,h,r){
+  ctx.beginPath();
+  ctx.moveTo(x+r,y);
+  ctx.lineTo(x+w-r,y); ctx.quadraticCurveTo(x+w,y,x+w,y+r);
+  ctx.lineTo(x+w,y+h-r); ctx.quadraticCurveTo(x+w,y+h,x+w-r,y+h);
+  ctx.lineTo(x+r,y+h); ctx.quadraticCurveTo(x,y+h,x,y+h-r);
+  ctx.lineTo(x,y+r); ctx.quadraticCurveTo(x,y,x+r,y);
+  ctx.closePath();
+}
+
+// ---- Draw Background ----
+function drawBG() {
+  // Sky
+  const sg=ctx.createLinearGradient(0,0,0,H*0.62);
+  sg.addColorStop(0,'#1a0840');
+  sg.addColorStop(0.25,'#d04010');
+  sg.addColorStop(0.6,'#ff9020');
+  sg.addColorStop(1,'#ffcf50');
+  ctx.fillStyle=sg; ctx.fillRect(0,0,W,H*0.62);
+
+  // Sun
+  const sx=W*0.72, sy=H*0.16;
+  const srg=ctx.createRadialGradient(sx,sy,0,sx,sy,52);
+  srg.addColorStop(0,'rgba(255,245,160,1)');
+  srg.addColorStop(0.45,'rgba(255,200,50,0.85)');
+  srg.addColorStop(1,'rgba(255,140,0,0)');
+  ctx.fillStyle=srg; ctx.beginPath(); ctx.arc(sx,sy,52,0,Math.PI*2); ctx.fill();
+
+  // Ground
+  const gy=H*0.60;
+  const gg=ctx.createLinearGradient(0,gy,0,H);
+  gg.addColorStop(0,'#c8853a'); gg.addColorStop(0.35,'#a86828'); gg.addColorStop(1,'#7a4618');
+  ctx.fillStyle=gg; ctx.fillRect(0,gy,W,H-gy);
+
+  // Dune layers (parallax)
+  for (let layer=0;layer<2;layer++) {
+    const pf = layer===0?0.28:0.68;
+    const baseY = H*(0.57+layer*0.06);
+    const off = (terrainOff*pf)%(W*1.6);
+    ctx.fillStyle = layer===0?'rgba(175,105,38,0.65)':'rgba(215,148,48,0.6)';
+    ctx.beginPath(); ctx.moveTo(-off, baseY);
+    let x=-off;
+    while(x<W+300) {
+      const h2=18+Math.sin(x*0.011+layer*2.8)*14+Math.sin(x*0.0068+layer)*9;
+      ctx.quadraticCurveTo(x+40, baseY-h2, x+80, baseY);
+      x+=80;
+    }
+    ctx.lineTo(W+300,H); ctx.lineTo(-off-10,H); ctx.closePath(); ctx.fill();
+  }
+}
+
+// ---- Draw Gust Arrows ----
+function drawGust() {
+  if (gustTelegraphAge<0) return;
+  const t=gustTelegraphAge/1200;
+  const alpha=Math.sin(t*Math.PI)*0.55;
+  ctx.save();
+  ctx.globalAlpha=alpha;
+  ctx.strokeStyle='rgba(255,230,80,0.9)'; ctx.lineWidth=2.5; ctx.lineCap='round';
+  for (let i=0;i<4;i++) {
+    const delay=i*180;
+    const progress=clamp((gustTelegraphAge-delay)/700,0,1);
+    if(progress<=0) continue;
+    const ay=H*(0.22+i*0.12);
+    const startX=gustTelegraphDir>0?-W*0.05:W*1.05;
+    const ax=startX+gustTelegraphDir*W*0.5*progress;
+    ctx.beginPath();
+    ctx.moveTo(ax,ay); ctx.lineTo(ax+gustTelegraphDir*32,ay);
+    const hd=14;
+    ctx.moveTo(ax+gustTelegraphDir*32-gustTelegraphDir*hd, ay-hd*0.5);
+    ctx.lineTo(ax+gustTelegraphDir*32, ay);
+    ctx.lineTo(ax+gustTelegraphDir*32-gustTelegraphDir*hd, ay+hd*0.5);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// ---- Draw Beam ----
+function drawBeam() {
+  const bY=H*BEAM_Y_FRAC;
+  const lx=beamCX-beamHalf, rx=beamCX+beamHalf;
+  const ly=getBeamY(-1), ry=getBeamY(1);
+
+  // Shadow
+  ctx.strokeStyle='rgba(0,0,0,0.28)'; ctx.lineWidth=13; ctx.lineCap='round';
+  ctx.beginPath(); ctx.moveTo(lx+2,ly+5); ctx.lineTo(rx+2,ry+5); ctx.stroke();
+
+  // Main beam
+  const bg=ctx.createLinearGradient(0,bY-7,0,bY+7);
+  bg.addColorStop(0,'#d8aa60'); bg.addColorStop(0.5,'#b89040'); bg.addColorStop(1,'#8a6030');
+  ctx.strokeStyle=bg; ctx.lineWidth=11;
+  ctx.beginPath(); ctx.moveTo(lx,ly); ctx.lineTo(rx,ry); ctx.stroke();
+
+  // Sweet zone strip
+  const szl=beamCX-SWEET_ZONE*beamHalf, szr=beamCX+SWEET_ZONE*beamHalf;
+  const szly=getBeamY(-SWEET_ZONE), szry=getBeamY(SWEET_ZONE);
+  ctx.strokeStyle='rgba(80,255,130,0.22)'; ctx.lineWidth=11;
+  ctx.beginPath(); ctx.moveTo(szl,szly); ctx.lineTo(szr,szry); ctx.stroke();
+
+  // Edge danger glow
+  let maxDanger=0;
+  for (const o of objects) {
+    const d=(Math.abs(o.pos)-WARN_NORM)/(FALL_NORM-WARN_NORM);
+    if(d>maxDanger) maxDanger=clamp(d,0,1);
+  }
+  if (maxDanger>0) {
+    const gc=`hsla(${40-maxDanger*42},100%,58%,${maxDanger*0.65})`;
+    ctx.shadowColor=gc; ctx.shadowBlur=14;
+    ctx.strokeStyle=gc; ctx.lineWidth=5;
+    ctx.beginPath(); ctx.moveTo(lx,ly); ctx.lineTo(rx,ry); ctx.stroke();
+    ctx.shadowBlur=0;
+  }
+
+  // Beam end caps
+  ctx.fillStyle='#8a5820';
+  ctx.beginPath(); ctx.arc(lx,ly,5,0,Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(rx,ry,5,0,Math.PI*2); ctx.fill();
+
+  // Support leg
+  const supX=beamCX+supportXpx;
+  const supY=getBeamY(supportXpx/beamHalf);
+  ctx.strokeStyle='#6a4020'; ctx.lineWidth=5; ctx.lineCap='round';
+  ctx.beginPath();
+  ctx.moveTo(supX,supY+5); ctx.lineTo(supX-9,supY+32);
+  ctx.moveTo(supX,supY+5); ctx.lineTo(supX+9,supY+32);
+  ctx.stroke();
+
+  // Support pivot
+  ctx.fillStyle='#e0a050'; ctx.strokeStyle='#8a5020'; ctx.lineWidth=2;
+  ctx.beginPath(); ctx.arc(supX,supY,7,0,Math.PI*2); ctx.fill(); ctx.stroke();
+
+  // Lane indicator dots (faint)
+  for (let li=0;li<3;li++) {
+    const lox=beamCX+SUPPORT_OFFSETS[li]*beamHalf;
+    const loy=getBeamY(SUPPORT_OFFSETS[li]);
+    ctx.fillStyle=li===supportLane?'rgba(255,220,80,0.5)':'rgba(255,255,255,0.1)';
+    ctx.beginPath(); ctx.arc(lox,loy+14,3,0,Math.PI*2); ctx.fill();
+  }
+}
+
+// ---- Draw Objects ----
+function drawObj(o) {
+  const t=o.type;
+  const px=beamCX+o.pos*beamHalf;
+  const py=getBeamY(o.pos);
+  ctx.save();
+  ctx.translate(px, py-t.h);
+  ctx.rotate(o.vel*0.04);
+
+  // Draw shape by type
+  ctx.fillStyle=t.col; ctx.strokeStyle=t.col2; ctx.lineWidth=1.5;
+  switch(t.name) {
+    case 'crate':
+      ctx.fillRect(-t.w/2,-t.h/2,t.w,t.h); ctx.strokeRect(-t.w/2,-t.h/2,t.w,t.h);
+      ctx.strokeStyle='rgba(0,0,0,0.2)'; ctx.lineWidth=1;
+      ctx.beginPath();
+      ctx.moveTo(-t.w/2,0); ctx.lineTo(t.w/2,0);
+      ctx.moveTo(0,-t.h/2); ctx.lineTo(0,t.h/2);
+      ctx.stroke();
+      break;
+    case 'barrel':
+      ctx.beginPath();
+      ctx.ellipse(0,0,t.w/2,t.h/2,0,0,Math.PI*2);
+      ctx.fill(); ctx.strokeStyle=t.col2; ctx.lineWidth=1.5; ctx.stroke();
+      ctx.strokeStyle=t.col2; ctx.lineWidth=2;
+      for (let ri=0;ri<3;ri++) {
+        const ry2=-t.h/2+(t.h/4)*(ri+0.5);
+        ctx.beginPath(); ctx.ellipse(0,ry2,t.w*0.42,3.5,0,0,Math.PI*2); ctx.stroke();
+      }
+      break;
+    case 'cactus':
+      // Body
+      ctx.fillRect(-t.w/2,-t.h/2,t.w,t.h); ctx.strokeStyle=t.col2; ctx.strokeRect(-t.w/2,-t.h/2,t.w,t.h);
+      // Arms
+      ctx.fillStyle=t.col;
+      ctx.fillRect(-t.w/2-9,-t.h*0.2,11,t.h*0.22); ctx.strokeRect(-t.w/2-9,-t.h*0.2,11,t.h*0.22);
+      ctx.fillRect(t.w/2-2,-t.h*0.1,11,t.h*0.22); ctx.strokeRect(t.w/2-2,-t.h*0.1,11,t.h*0.22);
+      break;
+    case 'rock':
+      ctx.beginPath();
+      ctx.ellipse(0,0,t.w/2,t.h/2,0.15,0,Math.PI*2);
+      ctx.fill(); ctx.strokeStyle=t.col2; ctx.stroke();
+      ctx.fillStyle='rgba(255,255,255,0.12)';
+      ctx.beginPath(); ctx.ellipse(-t.w*0.18,-t.h*0.28,t.w*0.28,t.h*0.15,-0.3,0,Math.PI*2); ctx.fill();
+      break;
+    case 'plank':
+      ctx.fillRect(-t.w/2,-t.h/2,t.w,t.h); ctx.strokeRect(-t.w/2,-t.h/2,t.w,t.h);
+      ctx.strokeStyle='rgba(0,0,0,0.12)'; ctx.lineWidth=1;
+      ctx.beginPath();
+      for(let gi=1;gi<5;gi++){ctx.moveTo(-t.w/2+gi*t.w/5,-t.h/2); ctx.lineTo(-t.w/2+gi*t.w/5,t.h/2);}
+      ctx.stroke();
+      break;
+    case 'canteen':
+      ctx.fillRect(-t.w/2,-t.h/2,t.w,t.h); ctx.strokeStyle=t.col2; ctx.strokeRect(-t.w/2,-t.h/2,t.w,t.h);
+      ctx.fillStyle='rgba(255,255,255,0.18)'; ctx.fillRect(-t.w/2+2,-t.h/2+2,t.w*0.35,t.h-4);
+      ctx.fillStyle='#999'; ctx.fillRect(-4,-t.h/2-5,8,6);
+      break;
+  }
+  ctx.restore();
+
+  // Drying ring above object
+  drawDryRing(px, py-t.h-8, o.dryness);
+}
+
+function drawDryRing(x, y, dry) {
+  const r=9;
+  // Background
+  ctx.strokeStyle='rgba(0,0,0,0.3)'; ctx.lineWidth=2.5;
+  ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2); ctx.stroke();
+  // Fill arc (0=empty=wet, 1=full=dry)
+  ctx.strokeStyle=lerpCol(dry); ctx.lineWidth=2.5;
+  ctx.beginPath(); ctx.arc(x,y,r,-Math.PI*0.5,-Math.PI*0.5+Math.PI*2*dry); ctx.stroke();
+  // Pulse dot if very dry
+  if (dry>0.68) {
+    const pulse=Math.sin(Date.now()*0.009)*0.5+0.5;
+    ctx.fillStyle=`rgba(255,${80+pulse*120},0,${0.5+pulse*0.5})`;
+    ctx.beginPath(); ctx.arc(x,y,3,0,Math.PI*2); ctx.fill();
+  }
+}
+
+// ---- Draw Water Drop ----
+function drawDrop() {
+  if (!drop) return;
+  const p=Math.sin(drop.age*0.009)*0.08+0.92;
+  ctx.save(); ctx.translate(drop.x,drop.y); ctx.scale(p,p);
+  ctx.fillStyle='#50b8ff'; ctx.strokeStyle='#2880cc'; ctx.lineWidth=1.5;
+  ctx.beginPath();
+  ctx.moveTo(0,-12);
+  ctx.bezierCurveTo(9,-4,9,7,0,11);
+  ctx.bezierCurveTo(-9,7,-9,-4,0,-12);
+  ctx.fill(); ctx.stroke();
+  ctx.fillStyle='rgba(255,255,255,0.45)';
+  ctx.beginPath(); ctx.ellipse(-2.5,-5,2,3.5,-0.25,0,Math.PI*2); ctx.fill();
+  ctx.restore();
+}
+
+// ---- Draw Particles & Texts ----
+function drawParticles() {
+  ctx.save();
+  for (const p of particles) {
+    ctx.globalAlpha=clamp(p.lt/p.ml,0,1);
+    ctx.fillStyle=p.col;
+    ctx.beginPath(); ctx.arc(p.x,p.y,p.sz,0,Math.PI*2); ctx.fill();
+  }
+  ctx.globalAlpha=1;
+  ctx.restore();
+}
+
+function drawFloats() {
+  ctx.save(); ctx.textAlign='center'; ctx.font='bold 17px "Segoe UI",Arial,sans-serif';
+  for (const t of floatTexts) {
+    ctx.globalAlpha=clamp(t.lt,0,1);
+    ctx.fillStyle=t.col;
+    ctx.fillText(t.txt,t.x,t.y);
+  }
+  ctx.globalAlpha=1; ctx.restore();
+}
+
+// ---- Draw HUD ----
+function drawHUD() {
+  ctx.fillStyle='rgba(0,0,0,0.38)';
+  roundRect(6,6,148,58,8); ctx.fill();
+
+  ctx.textAlign='left'; ctx.fillStyle='#ffd078';
+  ctx.font='bold 23px "Segoe UI",Arial,sans-serif';
+  ctx.fillText(score.toLocaleString(),16,32);
+  ctx.fillStyle='rgba(255,195,90,0.55)';
+  ctx.font='11px "Segoe UI",Arial,sans-serif';
+  ctx.fillText('BEST: '+highScore.toLocaleString(),16,52);
+
+  if (mult>1.08) {
+    ctx.fillStyle=`hsl(${hue},90%,65%)`;
+    ctx.font='bold 14px "Segoe UI",Arial,sans-serif';
+    ctx.textAlign='right';
+    ctx.fillText('×'+mult.toFixed(1),W-10,26);
+  }
+  if (perfectCount>0) {
+    ctx.fillStyle='rgba(255,215,0,0.8)';
+    ctx.font='12px "Segoe UI",Arial,sans-serif';
+    ctx.textAlign='right';
+    ctx.fillText('★ '+perfectCount+' perfect',W-10,48);
+  }
+
+  // Streak bar
+  if (streak>0) {
+    const bw=W*0.5, bx=(W-bw)/2, by=H-28;
+    ctx.fillStyle='rgba(0,0,0,0.3)'; ctx.fillRect(bx,by,bw,7);
+    const fill=Math.min(1,streak/10);
+    ctx.fillStyle=`hsl(${100+fill*30},75%,52%)`; ctx.fillRect(bx,by,bw*fill,7);
+    ctx.strokeStyle='rgba(255,255,255,0.18)'; ctx.lineWidth=1; ctx.strokeRect(bx,by,bw,7);
+    ctx.fillStyle='rgba(255,255,255,0.45)'; ctx.font='9px "Segoe UI",Arial,sans-serif';
+    ctx.textAlign='center'; ctx.fillText('BALANCE STREAK',W*0.5,by-3);
+  }
+}
+
+// ---- Draw Start Screen ----
+function drawStart() {
+  ctx.fillStyle='rgba(0,0,0,0.5)'; ctx.fillRect(0,0,W,H);
+
+  const ty=H*0.28;
+  // Shadow
+  ctx.fillStyle='rgba(255,100,0,0.3)'; ctx.font='bold 43px "Segoe UI",Arial,sans-serif';
+  ctx.textAlign='center'; ctx.fillText('SHRINK STROLL',W*0.5+2,ty+2);
+  // Gradient title
+  const tg=ctx.createLinearGradient(0,ty-32,0,ty+8);
+  tg.addColorStop(0,'#ffe078'); tg.addColorStop(1,'#ff9018');
+  ctx.fillStyle=tg; ctx.fillText('SHRINK STROLL',W*0.5,ty);
+  ctx.fillStyle='#ff9845'; ctx.font='18px "Segoe UI",Arial,sans-serif';
+  ctx.fillText('DUNE SHIFTER',W*0.5,ty+34);
+
+  // Info box
+  ctx.fillStyle='rgba(0,0,0,0.42)';
+  roundRect(W*0.5-132,H*0.44,264,118,12); ctx.fill();
+  ctx.fillStyle='rgba(255,205,80,0.9)'; ctx.font='13px "Segoe UI",Arial,sans-serif';
+  ctx.fillText('TAP — shift support left / right',W*0.5,H*0.44+27);
+  ctx.fillStyle='rgba(255,185,60,0.7)';
+  ctx.fillText('Keep objects from falling off!',W*0.5,H*0.44+50);
+  ctx.fillText('Collect water drops when centered',W*0.5,H*0.44+71);
+  ctx.fillText('Perfect Saves boost your multiplier!',W*0.5,H*0.44+92);
+
+  // Tap prompt pulse
+  const pulse=Math.sin(Date.now()*0.0032)*0.15+0.85;
+  ctx.globalAlpha=pulse; ctx.fillStyle='#fff';
+  ctx.font='bold 21px "Segoe UI",Arial,sans-serif';
+  ctx.fillText('TAP TO START',W*0.5,H*0.71); ctx.globalAlpha=1;
+
+  if (highScore>0) {
+    ctx.fillStyle='rgba(255,200,80,0.65)'; ctx.font='13px "Segoe UI",Arial,sans-serif';
+    ctx.fillText('Best: '+highScore.toLocaleString(),W*0.5,H*0.71+28);
+  }
+}
+
+// ---- Draw Gameover ----
+function drawGameover() {
+  if (gameoverTimer<GAMEOVER_FREEZE) return;
+  const fi=clamp((gameoverTimer-GAMEOVER_FREEZE)/420,0,1);
+  ctx.fillStyle=`rgba(0,0,0,${0.62*fi})`; ctx.fillRect(0,0,W,H);
+  ctx.globalAlpha=fi;
+
+  ctx.fillStyle='#ff3a18'; ctx.font='bold 38px "Segoe UI",Arial,sans-serif';
+  ctx.textAlign='center'; ctx.fillText('GAME OVER',W*0.5,H*0.31);
+
+  ctx.fillStyle='rgba(0,0,0,0.52)';
+  roundRect(W*0.5-122,H*0.36,244,138,14); ctx.fill();
+  ctx.fillStyle='rgba(255,195,80,0.55)'; ctx.font='12px "Segoe UI",Arial,sans-serif';
+  ctx.fillText('SCORE',W*0.5,H*0.36+23);
+  ctx.fillStyle='#ffd070'; ctx.font='bold 40px "Segoe UI",Arial,sans-serif';
+  ctx.fillText(score.toLocaleString(),W*0.5,H*0.36+58);
+  ctx.fillStyle='rgba(255,200,80,0.65)'; ctx.font='14px "Segoe UI",Arial,sans-serif';
+  ctx.fillText('Best: '+highScore.toLocaleString(),W*0.5,H*0.36+83);
+  if (perfectCount>0) {
+    ctx.fillStyle='#ffd700'; ctx.font='13px "Segoe UI",Arial,sans-serif';
+    ctx.fillText('★ '+perfectCount+' Perfect Save'+(perfectCount!==1?'s':''),W*0.5,H*0.36+106);
+  }
+  if (score>0&&score>=highScore) {
+    ctx.fillStyle='#ffd700'; ctx.font='bold 13px "Segoe UI",Arial,sans-serif';
+    ctx.fillText('NEW BEST!',W*0.5,H*0.36+126);
+  }
+
+  const pulse=Math.sin(Date.now()*0.0032)*0.15+0.85;
+  ctx.globalAlpha=fi*pulse; ctx.fillStyle='#fff';
+  ctx.font='bold 21px "Segoe UI",Arial,sans-serif';
+  ctx.fillText('TAP TO RETRY',W*0.5,H*0.70); ctx.globalAlpha=1;
+}
+
+// ---- Main Draw ----
+function draw() {
+  ctx.clearRect(0,0,W,H);
+  ctx.save();
+  ctx.translate(shakeX,shakeY);
+
+  drawBG();
+
+  if (gameState==='start') {
+    drawBeam();
+    drawStart();
+  } else {
+    drawGust();
+    drawBeam();
+    // Objects sorted by pos already (or just draw all)
+    for (const o of objects) drawObj(o);
+    drawDrop();
+    drawParticles();
+    drawFloats();
+    drawHUD();
+    if (gameState==='gameover') drawGameover();
+  }
+
+  ctx.restore();
+}
+
+// ---- Main Loop ----
+function loop(ts) {
+  const dt=Math.min((ts-lastTime)/1000, 0.05);
+  lastTime=ts;
+
+  if (gameState==='playing') {
+    updatePhysics(dt);
+  } else if (gameState==='gameover') {
+    gameoverTimer+=dt*1000;
+    // Keep particles alive
+    for (let i=particles.length-1;i>=0;i--) {
+      const p=particles[i];
+      p.x+=p.vx*dt; p.y+=p.vy*dt; p.vy+=90*dt; p.lt-=dt;
+      if(p.lt<=0) particles.splice(i,1);
+    }
+    floatTexts=floatTexts.filter(t=>{t.y-=36*dt;t.lt-=dt;return t.lt>0;});
+    shakeAmt*=Math.exp(-7*dt);
+    if(shakeAmt>0.12){const sa=Math.random()*Math.PI*2;shakeX=Math.cos(sa)*shakeAmt;shakeY=Math.sin(sa)*shakeAmt;}
+    else{shakeX=shakeY=0;}
+    tapCooldown=Math.max(0,tapCooldown-dt*1000);
+  }
+
+  draw();
+  requestAnimationFrame(loop);
+}
+
+// ---- Bootstrap ----
+resize();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
